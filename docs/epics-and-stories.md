@@ -1,0 +1,199 @@
+Epic: Task Data Model & Validation
+  - Story: Add priority field to task model
+    - Acceptance Criteria:
+      - Task object includes a `priority` property storing one of `"P1" | "P2" | "P3"`.
+      - Creating a task without selecting a priority sets `priority` to `"P3"`.
+      - Invalid priority values (not P1/P2/P3) are rejected and default to `"P3"` without crashing.
+    - Technical Requirements:
+      - Define PRIORITIES = ["P1", "P2", "P3"] constant in a shared module (e.g., `src/constants.js`).
+      - Task data structure represented as plain JS object: `{ id: string, title: string, priority: 'P1'|'P2'|'P3', dueDate?: string, completed: boolean, createdAt: string, updatedAt: string }`.
+      - ID generated via `crypto.randomUUID()` (fallback to simple timestamp + random if unavailable).
+      - On create, if provided priority not in PRIORITIES, set to "P3".
+      - Central validation function `sanitizePriority(value)` returns valid priority or default.
+  - Story: Add optional due date field
+    - Acceptance Criteria:
+      - Task may include a `dueDate` using ISO `YYYY-MM-DD` format.
+      - If user leaves date blank, task is saved with no `dueDate` property (or `null`).
+      - Date must match a valid calendar date; invalid strings are ignored (field not set).
+    - Technical Requirements:
+      - Use `<input type="date">` for due date entry (leverages native ISO format).
+      - Validation helper `isValidISODate(str)` checks `/^\d{4}-\d{2}-\d{2}$/` then constructs `new Date(str)` and verifies month/day integrity.
+      - Store only raw `YYYY-MM-DD` string; do not convert to full Date object in persistence layer.
+      - Omit the `dueDate` key if invalid or blank (avoid storing empty string).
+  - Story: Enforce required title on task creation
+    - Acceptance Criteria:
+      - Submitting with empty or whitespace-only title blocks creation and shows a validation message.
+      - Title is trimmed before storage.
+      - Successful creation requires non-empty trimmed title.
+    - Technical Requirements:
+      - Use controlled `<input>` for title; disable submit when `title.trim().length === 0`.
+      - Validation in submit handler: `const safeTitle = title.trim(); if(!safeTitle) { showError; return; }`.
+      - Error messaging area with `aria-live="polite"` region for accessibility.
+  - Story: Ignore invalid due date inputs
+    - Acceptance Criteria:
+      - Entering an invalid date string results in task saved without `dueDate` and no error thrown.
+      - Editing a task and replacing a valid date with an invalid one removes the date instead of crashing.
+    - Technical Requirements:
+      - Edit form re-validates due date on save; if `!isValidISODate(dueDate)` do `delete task.dueDate`.
+      - No toast/modal; silent ignore implemented by leaving UI date field blank on re-render.
+  - Story: Default priority to P3 when unspecified
+    - Acceptance Criteria:
+      - If user does not interact with priority control, stored value is `"P3"`.
+      - Attempt to set invalid priority during edit reverts to previous valid value (or `"P3"` if none).
+      - All persisted tasks always have a valid priority value.
+    - Technical Requirements:
+      - Priority select defaults to value="P3".
+      - Edit handler: `task.priority = sanitizePriority(inputValue || task.priority || 'P3')`.
+      - Add unit tests covering invalid priority fallback.
+
+Epic: Task Creation & Editing
+  - Story: Implement task creation form with priority and due date
+    - Acceptance Criteria:
+      - Form contains fields: Title (required), Priority select (P1/P2/P3, default P3), Due Date (optional date input), Complete checkbox (optional default false).
+      - Submit action disabled until title is valid.
+      - On successful submit, form clears and new task appears in list immediately.
+    - Technical Requirements:
+      - Implement `TaskForm` component using React state hooks: `title`, `priority`, `dueDate`.
+      - Use callback prop `onCreate(task)` to push new task into parent state.
+      - After submit, reset state to initial values and focus title input.
+      - Add basic unit test verifying form reset and new task emission.
+  - Story: Implement task editing for title, priority, and due date
+    - Acceptance Criteria:
+      - Edit action opens form populated with existing values.
+      - Saving updates list entry within 1 second (no page reload required).
+      - Clearing the due date removes it from the task.
+      - Title validation enforced on edit (cannot save empty title).
+    - Technical Requirements:
+      - Reuse `TaskForm` with `mode="edit"` and `initialTask` prop.
+      - Provide cancel control returning to list view without changes.
+      - Update `updatedAt` timestamp on save.
+      - Use optimistic UI update (apply changes to state before localStorage write resolves).
+  - Story: Persist tasks to local storage
+    - Acceptance Criteria:
+      - Newly created/edited tasks stored under a consistent key (e.g., `tasks`) in localStorage.
+      - Data persists across page reloads with identical field values.
+      - Only defined fields saved (no extraneous temporary fields).
+    - Technical Requirements:
+      - Implement `storage.js` helper with functions: `loadTasks()`, `saveTasks(tasks)`.
+      - Serialize with `JSON.stringify(tasks)`; wrap `localStorage.setItem` in try/catch.
+      - Ensure functions are pure; do not mutate original array when saving.
+  - Story: Load tasks from local storage on app start
+    - Acceptance Criteria:
+      - Existing tasks render automatically on initial load before user interaction.
+      - Empty or missing storage key results in an empty list without errors.
+      - Corrupt JSON gracefully resets to empty list (no crash).
+    - Technical Requirements:
+      - In `App.js`, call `loadTasks()` inside `useEffect([])` and set state with result.
+      - If parse fails, log warning (`console.warn`) and return empty array.
+      - Normalize legacy tasks missing new fields (assign default priority, timestamps).
+
+Epic: Filtering Views
+  - Story: Implement All tasks view
+    - Acceptance Criteria:
+      - Displays all tasks (completed + incomplete) currently in storage.
+      - Post-MVP sorting not applied until related stories delivered (initial order may be creation order).
+    - Technical Requirements:
+      - Maintain `activeFilter` state: 'ALL' | 'TODAY' | 'OVERDUE'.
+      - Render list from unsorted tasks array for MVP; comparator integrated later.
+  - Story: Implement Today filter view
+    - Acceptance Criteria:
+      - Shows only incomplete tasks with `dueDate` equal to the user's local current date.
+      - Updates dynamically after creating or editing tasks.
+      - Tasks without a due date are excluded.
+    - Technical Requirements:
+      - Helper `isToday(task)` returns boolean comparing `task.dueDate` to formatted `new Date()` local date.
+      - Filtering performed in memoized selector `useMemo` based on tasks + activeFilter.
+  - Story: Implement Overdue filter view
+    - Acceptance Criteria:
+      - Shows only incomplete tasks whose `dueDate` is before today's local date.
+      - Does not display tasks due today or undated tasks.
+      - Updates immediately when a task becomes completed or its date changes.
+    - Technical Requirements:
+      - Helper `isOverdue(task)` checks valid `dueDate` and comparison `< todayDateString`.
+      - Date comparison using string lexicographical order (safe with YYYY-MM-DD) or Date objects.
+  - Story: Exclude completed tasks from Today and Overdue views
+    - Acceptance Criteria:
+      - Marking task completed removes it from Today and Overdue within 300ms.
+      - Completed tasks continue to appear in All view.
+    - Technical Requirements:
+      - Toggle completion updates `completed` flag and `updatedAt` timestamp, then triggers re-render.
+      - Use React state update pattern `setTasks(prev => prev.map(...))`.
+  - Story: Add filter switching controls
+    - Acceptance Criteria:
+      - User can switch between All / Today / Overdue using clearly labeled tabs or buttons.
+      - Active filter visually distinguished (e.g., selected state).
+      - Switching filters updates task list without full page reload.
+    - Technical Requirements:
+      - Implement tab bar component; active tab styled via conditional class.
+      - Keyboard accessible: each tab is a `<button>` with `aria-pressed`.
+      - Unit test verifying filter changes output length.
+
+Epic: Non-functional Baseline
+  - Story: Maintain simple minimal UI
+    - Acceptance Criteria:
+      - Interface loads with no console errors.
+      - Basic keyboard navigation (tabbing through form controls) works using native semantics.
+      - No unused or stub components rendered.
+    - Technical Requirements:
+      - Avoid introducing UI framework dependencies (stick to existing stack) until MUI adoption story (if later).
+      - ESLint clean run (no errors) before merge.
+      - Ensure all interactive elements use semantic HTML tags.
+  - Story: Ensure acceptable performance for small task lists
+    - Acceptance Criteria:
+      - App handles 200 tasks with filter switch time < 500ms on a modern browser.
+      - Creating or editing a task does not block UI (no noticeable lag).
+    - Technical Requirements:
+      - Use `useMemo` for filtered list derivation to avoid O(n) recomputation on unrelated state.
+      - Avoid deep cloning; operate on arrays with map/filter.
+      - Performance test script (optional) measuring render time with mock tasks.
+
+Epic: Overdue & Priority Visual Styling (Post-MVP)
+  - Story: Highlight overdue tasks visually
+    - Acceptance Criteria:
+      - In any view, overdue incomplete tasks display a distinct red text or border highlight (#d32f2f or similar) per UI guidelines.
+      - Completed overdue tasks do NOT show overdue highlight (use completed styling).
+      - Removing or changing due date removes highlight immediately.
+    - Technical Requirements:
+      - CSS class `.task--overdue` applied conditionally; color token defined in a central CSS vars file.
+      - Conditional logic: `!task.completed && isOverdue(task)`.
+      - Add unit test verifying class assignment for overdue vs completed tasks.
+  - Story: Add color-coded priority badges for P1, P2, P3
+    - Acceptance Criteria:
+      - Each task shows a badge with its priority label (P1/P2/P3).
+      - Badge colors: P1 red (#d32f2f), P2 orange (#ff9800), P3 gray (#9e9e9e) matching UI guidelines.
+      - Badges remain visible in all filter views.
+    - Technical Requirements:
+      - Badge component `<PriorityBadge priority="P1" />` mapping to style classes.
+      - CSS classes `.priority-p1`, `.priority-p2`, `.priority-p3` with specified palette.
+      - Snapshot test for badge rendering.
+
+Epic: Advanced Task Sorting (Post-MVP)
+  - Story: Sort overdue tasks first
+    - Acceptance Criteria:
+      - In All view, overdue incomplete tasks appear before all other tasks.
+      - In Overdue view, only overdue tasks appear (handled by filter) — sorting continues with priority/due date rules.
+    - Technical Requirements:
+      - Sorting comparator `compareTasks(a,b)` begins by evaluating `isOverdue(a) !== isOverdue(b)`.
+      - Apply comparator only in views where ordering matters (`ALL`, `OVERDUE`, `TODAY`).
+  - Story: Sort tasks by priority order
+    - Acceptance Criteria:
+      - Within each grouping (overdue vs non-overdue), tasks ordered P1 → P2 → P3.
+      - Priority ordering applied consistently across All, Today, Overdue views.
+    - Technical Requirements:
+      - PRIORITY_RANK map `{ P1: 1, P2: 2, P3: 3 }` used inside comparator.
+      - Include rank comparison after overdue grouping.
+  - Story: Sort tasks by due date ascending
+    - Acceptance Criteria:
+      - For tasks sharing priority and overdue status, earlier `dueDate` appears first.
+      - Today view tasks (all due today) rely only on priority ordering.
+    - Technical Requirements:
+      - Comparator parses dates only when both tasks have valid `dueDate`.
+      - Use string comparison for ISO dates (no timezone issues); fallback to 0 when missing.
+  - Story: Place undated tasks last
+    - Acceptance Criteria:
+      - Tasks without `dueDate` appear after all tasks with dates in All view.
+      - Undated tasks never appear in Overdue or Today views.
+      - Adding a due date to an undated task repositions it according to sorting rules immediately.
+    - Technical Requirements:
+      - In comparator, tasks lacking dueDate treated as having rank Infinity for date ordering.
+      - After edit adding dueDate, trigger re-sort by setting tasks state (ensuring comparator runs).
